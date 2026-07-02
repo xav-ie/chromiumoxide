@@ -13,10 +13,7 @@ use chromiumoxide_cdp::cdp::browser_protocol::page::{
 };
 use chromiumoxide_cdp::cdp::browser_protocol::target::EventAttachedToTarget;
 use chromiumoxide_cdp::cdp::js_protocol::runtime::*;
-use chromiumoxide_cdp::cdp::{
-    browser_protocol::page::{self, FrameId},
-    js_protocol::runtime,
-};
+use chromiumoxide_cdp::cdp::browser_protocol::page::{self, FrameId};
 use chromiumoxide_types::{Method, MethodId, Request};
 
 use crate::error::DeadlineExceeded;
@@ -26,7 +23,10 @@ use crate::handler::http::HttpRequest;
 use crate::{ArcHttpRequest, cmd::CommandChain};
 
 pub const UTILITY_WORLD_NAME: &str = "__chromiumoxide_utility_world__";
-const EVALUATION_SCRIPT_URL: &str = "____chromiumoxide_utility_world___evaluation_script__";
+// Was "____chromiumoxide_utility_world___evaluation_script__". That string leaks
+// into JS error stack traces (the `sourceUrlLeak` anti-bot detectors look for).
+// Emptied so the isolated world's eval script carries no telltale sourceURL.
+const EVALUATION_SCRIPT_URL: &str = "";
 
 /// Represents a frame on the page
 #[derive(Debug)]
@@ -216,7 +216,14 @@ impl FrameManager {
         let enable = page::EnableParams::default();
         let get_tree = page::GetFrameTreeParams::default();
         let set_lifecycle = page::SetLifecycleEventsEnabledParams::new(true);
-        let enable_runtime = runtime::EnableParams::default();
+        // NOTE: `Runtime.enable` is deliberately NOT sent here. Calling it is the
+        // single most reliable CDP automation tell (Cloudflare/DataDome watch for
+        // it via the console-serialization side-channel). We instead acquire
+        // execution-context ids on demand from `Page.createIsolatedWorld`'s return
+        // value (see the MCP crate's isolated-world evaluate helper), which works
+        // without enabling Runtime. Consequence: `Runtime.executionContextCreated`
+        // events no longer fire, so main_world/secondary_world stay unpopulated —
+        // callers must pass an explicit contextId (the MCP crate does).
         CommandChain::new(
             vec![
                 (enable.identifier(), serde_json::to_value(enable).unwrap()),
@@ -227,10 +234,6 @@ impl FrameManager {
                 (
                     set_lifecycle.identifier(),
                     serde_json::to_value(set_lifecycle).unwrap(),
-                ),
-                (
-                    enable_runtime.identifier(),
-                    serde_json::to_value(enable_runtime).unwrap(),
                 ),
             ],
             timeout,
